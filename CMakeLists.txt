@@ -36,7 +36,8 @@ if(EMSCRIPTEN)
         -sALLOW_MEMORY_GROWTH=1
         # assertions for extra runtime check (i.e. invalid memory access, misused apis) 
         # gsource map for stepping through C code instead of .js when debugging
-        "$<$<CONFIG:Debug>:-sASSERTIONS=2 -gsource-map>"
+        "$<$<CONFIG:Debug>:-sASSERTIONS=2>"
+        "$<$<CONFIG:Debug>:-gsource-map>"
         #  --closure=1 runs Google's Closure Compiler over the generated .js file to minify it and remove unused code.
         "$<$<NOT:$<CONFIG:Debug>>:--closure=1>"
         -sASYNCIFY=1   # only if you block on futures with wgpuInstanceWaitAny

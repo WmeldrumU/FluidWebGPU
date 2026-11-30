@@ -1,33 +1,134 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <SDL3/SDL.h>
+#ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
+#endif // __EMSCRIPTEN__
 
 #include "lib/sdl3webgpu.h"
 #include "webgpu/webgpu.h"
 
-typedef struct UserData
+typedef struct DeviceUserData
 {
-    WGPUAdapter adapter;
+    WGPUDevice device;
     bool request_ended;
-} UserData;
+} DeviceUserData;
 
-static void adapter_request_callback(WGPURequestAdapterStatus status,
-                                     WGPUAdapter adapter, WGPUStringView message,
-                                     WGPU_NULLABLE void *userdata1,
-                                     WGPU_NULLABLE void *userdata2)
+#define TIMEOUT_NS 5ull * 1000 * 1000 * 1000 // 5s
+
+#define WGPU_STRVIEW(s) \
+    (WGPUStringView) { .data = s, WGPU_STRLEN }
+
+static void on_adapter_callback(WGPURequestAdapterStatus status,
+                                WGPUAdapter adapter, WGPUStringView message,
+                                WGPU_NULLABLE void *user_data1,
+                                WGPU_NULLABLE void *user_data2)
 {
-    UserData *user_data = (UserData *)(userdata1);
-    SDL_assert(user_data);
+    (void)user_data2;
     if (status == WGPURequestAdapterStatus_Success)
     {
-        user_data->adapter = adapter;
+        *(WGPUAdapter *)user_data1 = adapter;
     }
     else
     {
-        printf("Could not get WebGPU adapter: %s", message.data);
+        printf("Adapter: %.*s\n", (int)message.length, message.data);
     }
-    user_data->request_ended = true;
+}
+
+static WGPUAdapter request_adapter_sync(WGPUInstance instance, const WGPURequestAdapterOptions *options)
+{
+
+    WGPUAdapter adapter = NULL;
+
+    WGPURequestAdapterCallbackInfo callback_info = {
+        .mode = WGPUCallbackMode_WaitAnyOnly,
+        .callback = on_adapter_callback,
+        .userdata1 = (void *)&adapter};
+
+    WGPUFuture future = wgpuInstanceRequestAdapter(instance, options, callback_info);
+    WGPUFutureWaitInfo wait_info = {.future = future};
+
+    WGPUWaitStatus status = wgpuInstanceWaitAny(instance, 1, &wait_info, TIMEOUT_NS);
+
+    if (status != WGPUWaitStatus_Success || !adapter)
+    {
+        printf("Adapter request failed (wait status %d)\n", (int)status);
+        exit(EXIT_FAILURE);
+    }
+    printf("foo2\n");
+
+    return adapter;
+}
+
+static void on_device_callback(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message,
+                               void *user_data1, void *user_data2)
+{
+    if (status == WGPURequestDeviceStatus_Success)
+    {
+        *(WGPUDevice *)user_data1 = device;
+    }
+    else
+    {
+        printf("Could not get WebGPU devie: %s", message.data);
+        exit(EXIT_FAILURE);
+    }
+}
+static WGPUDevice request_device_sync(WGPUInstance instance, WGPUAdapter adapter,
+                                      const WGPUDeviceDescriptor *descriptor)
+{
+
+    WGPUDevice device = NULL;
+
+    WGPURequestDeviceCallbackInfo callback_info = {
+        .mode = WGPUCallbackMode_WaitAnyOnly,
+        .callback = on_device_callback,
+        .userdata1 = (void *)&device};
+
+    WGPUFuture future = wgpuAdapterRequestDevice(adapter, descriptor, callback_info);
+    WGPUFutureWaitInfo wait_info = {.future = future};
+
+    WGPUWaitStatus status = wgpuInstanceWaitAny(instance, 1, &wait_info, TIMEOUT_NS);
+
+    if (status != WGPUWaitStatus_Success || !adapter)
+    {
+        printf("Device request failed (wait status %d)\n", (int)status);
+        exit(EXIT_FAILURE);
+    }
+    printf("foo3\n");
+
+    return device;
+}
+
+static void print_adapter_properties(WGPUAdapter adapter)
+{
+#define SV(s) (int)(s).length, (s).data
+
+    WGPUAdapterInfo properties = {0};
+    wgpuAdapterGetInfo(adapter, &properties);
+    printf("Adapter properties:\n");
+    printf(" - vendorID: %d\n", properties.vendorID);
+    printf(" - vendorName: %.*s\n", SV(properties.vendor));
+    printf(" - architecture: %.*s\n", SV(properties.architecture));
+    printf(" - name: %.*s\n", SV(properties.device));
+    printf(" - deviceID: %d\n", properties.deviceID);
+    printf(" - driverDescription: %.*s\n", SV(properties.description));
+    printf(" - adapterType: 0x%08x\n", properties.adapterType);
+    printf(" - backendType: 0x%08x\n", properties.backendType);
+    wgpuAdapterInfoFreeMembers(properties);
+}
+
+static void print_device_features(WGPUDevice device)
+{
+    WGPUSupportedFeatures features = {0};
+    wgpuDeviceGetFeatures(device, &features); // allocates features.features
+
+    printf("Device features:\n");
+    for (size_t i = 0; i < features.featureCount; ++i)
+    {
+        printf(" - 0x%08x\n", (unsigned)features.features[i]);
+    }
+
+    wgpuSupportedFeaturesFreeMembers(features); // frees the array
 }
 
 int main(int argc, char **argv)
@@ -60,45 +161,71 @@ int main(int argc, char **argv)
     printf("Build Compiler: %s\n", compiler);
 
     SDL_Window *window = SDL_CreateWindow("FluidWebGPU", 1280, 720, SDL_WINDOW_RESIZABLE);
+    WGPUInstanceFeatureName required_inst_features[] = {WGPUInstanceFeatureName_TimedWaitAny};
     // We create a descriptor
-    WGPUInstanceDescriptor desc = {};
-    desc.nextInChain = NULL;
+    WGPUInstanceDescriptor desc = {.requiredFeatureCount = 1, .requiredFeatures = required_inst_features};
+    // WGPUInstanceDescriptor desc = {0};
 
     // We create the instance using this descriptor
     WGPUInstance instance = wgpuCreateInstance(&desc);
     SDL_assert(instance != NULL);
     WGPUSurface surface = SDL_GetWGPUSurface(instance, window);
 
-    UserData user_data = {0};
-
     WGPURequestAdapterOptions options = {0};
-    WGPURequestAdapterCallbackInfo callback_info = {
-        .mode = WGPUCallbackMode_WaitAnyOnly,
-        .callback = adapter_request_callback,
-        .userdata1 = (void *)&user_data};
+    options.powerPreference = WGPUPowerPreference_HighPerformance;
+    printf("Requesting adapter\n");
+    WGPUAdapter adapter = request_adapter_sync(instance, &options);
+    printf("Got adapter %p\n", (void *)adapter);
 
-    wgpuInstanceRequestAdapter(instance, &options, callback_info);
+    WGPULimits limits = {0};
 
-#ifdef __EMSCRIPTEN__
-    while (!user_data.request_ended)
+    bool success = wgpuAdapterGetLimits(adapter, &limits) == WGPUStatus_Success;
+
+    if (success)
     {
-        emscripten_sleep(100);
+        printf("Adapter limits:");
+        printf("- maxTextureDimension1D: %u\n", limits.maxTextureDimension1D);
+        printf("- maxTextureDimension2D: %u\n", limits.maxTextureDimension2D);
+        printf("- maxTextureDimension3D: %u\n", limits.maxTextureDimension3D);
+        printf("- maxTextureArrayLayers: %u\n", limits.maxTextureArrayLayers);
     }
-#endif // __EMSCRIPTEN__
-
-    SDL_assert(user_data.request_ended);
-
+    else
+    {
+        printf("ERROR\n");
+    }
     // renderer = SDL_CreateRenderer(window, nullptr);
-    printf("HELLO Adapter\n");
 
-    wgpuAdapterRelease(user_data.adapter);
+    WGPUSupportedFeatures features = {0};
+
+    // Get adapter features. This may allocate memory that we must later free with wgpuSupportedFeaturesFreeMembers()
+    wgpuAdapterGetFeatures(adapter, &features);
+
+    printf("Adapter features:\n");
+    for (size_t i = 0; i < features.featureCount; ++i)
+    {
+        printf(" - 0x%08x\n", features.features[i]);
+    }
+    wgpuSupportedFeaturesFreeMembers(features);
+
+    print_adapter_properties(adapter);
+    WGPULimits required_limits = WGPU_LIMITS_INIT;
+    WGPUDeviceDescriptor device_desriptor = {
+        .nextInChain = NULL,
+        .label = WGPU_STRVIEW("FluidWebGPUDevice"),
+        .requiredFeatureCount = 0,
+        .requiredLimits = &required_limits,
+        .defaultQueue.nextInChain = NULL,
+        .defaultQueue.label = WGPU_STRVIEW("default queue"),
+        .deviceLostCallbackInfo = NULL};
+
+    WGPUDevice device = request_device_sync(instance, adapter, &device_desriptor);
+    print_device_features(device);
+
+    wgpuDeviceRelease(device);
+    wgpuAdapterRelease(adapter);
     wgpuSurfaceRelease(surface);
     SDL_DestroyWindow(window);
     SDL_Quit();
     wgpuInstanceRelease(instance);
     return 0;
-}
-
-void main_loop()
-{
 }
