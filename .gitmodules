@@ -3,4 +3,4 @@
 	url = https://github.com/google/dawn.git
 [submodule "conan-toolchains"]
 	path = conan-toolchains
-	url = https://github.com/conan-io/conan-toolchains
+	url = https://github.com/conan-io/conan-toolchains.git
