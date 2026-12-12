@@ -15,6 +15,8 @@ find_package(nuklear REQUIRED)
 add_executable(FluidWebGPU
     main.c
     lib/sdl3webgpu.c
+    printing.h
+    sync_request.h
 )
 target_include_directories(FluidWebGPU PRIVATE lib)
 target_link_libraries(FluidWebGPU PRIVATE SDL3::SDL3 nuklear::nuklear)
